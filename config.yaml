@@ -35,6 +35,7 @@ general:
       outcome_windows_weeks: [4, 4]
       min_peak_units_4w: 20
   sentiment_level: product
+  sentiment_model: nlptown/bert-base-multilingual-uncased-sentiment
   extra_features: []
 
 fmcg:
@@ -55,6 +56,7 @@ fmcg:
       peak_ratio: 0.3
       outcome_windows_weeks: [4, 4]
   sentiment_level: category_brand
+  sentiment_model: nlptown/bert-base-multilingual-uncased-sentiment
   extra_features:
     - price
     - price_change_pct

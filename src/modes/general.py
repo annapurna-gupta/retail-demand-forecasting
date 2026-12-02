@@ -157,9 +157,66 @@ def build_extra_features(df: pd.DataFrame, config: dict[str, Any]) -> pd.DataFra
     return df
 
 
+RISK_CLASSES: list[str] = [
+    "Healthy",
+    "Understock Risk",
+    "Overstock Risk",
+    "Obsolescence Risk",
+]
+
+
 def make_labels(df: pd.DataFrame, config: dict[str, Any]) -> pd.Series:
-    """Create future-based inventory risk labels (implemented in Phase 6)."""
-    raise NotImplementedError("Risk label generation will be implemented in Phase 6.")
+    """Create future-based inventory risk labels from actual future sales and simulated stock.
+
+    Evaluation order: Obsolescence -> Understock -> Overstock -> Healthy.
+    Rows whose 8-week outcome window (t+1..t+8) is incomplete return NaN.
+    Sentiment is NEVER used in label creation.
+    """
+    gen_cfg = config["general"]
+    rules = gen_cfg["label_rules"]
+    lead_time = int(rules["understock_lead_time_weeks"])
+    overstock_mult = float(rules["overstock_multiplier"])
+    overstock_h = int(rules["overstock_horizon_weeks"])
+    obs_cfg = rules["obsolescence"]
+    peak_ratio = float(obs_cfg["peak_ratio"])
+    w1, w2 = int(obs_cfg["outcome_windows_weeks"][0]), int(obs_cfg["outcome_windows_weeks"][1])
+    min_peak = float(obs_cfg["min_peak_units_4w"])
+    total_outcome_weeks = w1 + w2
+
+    group_col = gen_cfg["product_selection"]["level"]
+    work = df[[group_col, "week", "units_sold", "simulated_stock", "peak_4w_sales"]].copy()
+    work = work.sort_values([group_col, "week"])
+
+    grp = work.groupby(group_col)["units_sold"]
+    future_cols = {k: grp.shift(-k) for k in range(1, total_outcome_weeks + 1)}
+
+    # Sum future actual sales over required windows; NaN if any week in window is missing
+    lead_sales = sum(future_cols[k] for k in range(1, lead_time + 1))
+    next_4w_sales = sum(future_cols[k] for k in range(1, overstock_h + 1))
+    win1_sales = sum(future_cols[k] for k in range(1, w1 + 1))
+    win2_sales = sum(future_cols[k] for k in range(w1 + 1, w1 + w2 + 1))
+
+    valid_mask = win1_sales.notna() & win2_sales.notna() & lead_sales.notna() & next_4w_sales.notna()
+
+    stock = work["simulated_stock"]
+    peak = work["peak_4w_sales"]
+
+    is_obsolete = (
+        (stock > 0)
+        & (peak >= min_peak)
+        & (win1_sales < peak_ratio * peak)
+        & (win2_sales < peak_ratio * peak)
+    )
+    is_understock = stock < lead_sales
+    is_overstock = ((stock > overstock_mult * next_4w_sales) | ((next_4w_sales == 0) & (stock > 0)))
+
+    labels = pd.Series(index=work.index, dtype="object")
+    labels.loc[valid_mask] = "Healthy"
+    labels.loc[valid_mask & is_overstock] = "Overstock Risk"
+    labels.loc[valid_mask & is_understock] = "Understock Risk"
+    labels.loc[valid_mask & is_obsolete] = "Obsolescence Risk"
+
+    return labels.reindex(df.index)
 
 
 def get_metrics(config: dict[str, Any]) -> dict[str, list[str]]:

@@ -1,0 +1,63 @@
+product_type: general # or: fmcg
+
+forecast:
+  target: weekly_demand_per_horizon # one forecast per week ahead
+  model_layout: per_horizon # or: horizon_feature
+  quantile_forecast: false # optional extra, off by default
+
+simulation:
+  seeds: [11, 22, 33, 44, 55] # whole experiment repeated per seed
+  stock_multiplier_weeks: [1, 24] # log-uniform, from trailing 4-week sales
+  uses_sentiment: false # must stay false
+
+split:
+  gap_weeks: 8 # at least the longest label window
+
+general:
+  dataset: olist
+  raw_dir: data/raw/olist
+  processed_dir: data/processed/general
+  granularity: weekly
+  horizon_weeks: 4
+  cover_unit: weeks
+  lead_time_weeks: 2
+  product_selection:
+    level: product_id # or: product_category_name
+    min_active_weeks: 30
+    min_total_sales: 50
+    top_n_products: 200
+  label_rules: # computed from ACTUAL future sales
+    understock_lead_time_weeks: 2
+    overstock_multiplier: 3.0
+    overstock_horizon_weeks: 4
+    obsolescence:
+      peak_ratio: 0.3
+      outcome_windows_weeks: [4, 4]
+      min_peak_units_4w: 20
+  sentiment_level: product
+  extra_features: []
+
+fmcg:
+  dataset: m5_foods_household + amazon_grocery_reviews
+  raw_dir: data/raw/fmcg
+  processed_dir: data/processed/fmcg
+  granularity: daily_to_weekly
+  horizon_weeks: 2
+  cover_unit: days
+  lead_time_weeks: 1
+  stock_multiplier_weeks: [0.5, 8] # overrides the shared range
+  label_rules:
+    understock_lead_time_weeks: 1
+    overstock_multiplier: 1.0
+    overstock_horizon_weeks: 4
+    expiry: true
+    obsolescence:
+      peak_ratio: 0.3
+      outcome_windows_weeks: [4, 4]
+  sentiment_level: category_brand
+  extra_features:
+    - price
+    - price_change_pct
+    - event_flag
+    - days_to_expiry
+    - stockout_flag

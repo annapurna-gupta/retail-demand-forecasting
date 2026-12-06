@@ -63,3 +63,39 @@ fmcg:
     - event_flag
     - days_to_expiry
     - stockout_flag
+
+column_synonyms:
+  date: [date, order_date, invoice_date, day, week, timestamp, order_purchase_timestamp]
+  product_id: [product_id, sku, item_id, item, article, stockcode]
+  units_sold: [units_sold, quantity, qty, units, sold]
+  price: [price, unit_price]
+  category: [category, product_category_name, product_category_name_english, department]
+  review_text: [review, review_text, comment, feedback, review_comment_message]
+  rating: [rating, review_score, stars, score]
+  stock_units: [stock, stock_units, on_hand, inventory, simulated_stock]
+  days_to_expiry: [days_to_expiry, shelf_life, expiry_days]
+
+retailer:
+  workspaces_dir: data/workspaces
+  schema_version: "2.0"
+  learning:
+    unlock_weeks: 26
+    unlock_products: 10
+    unlock_rows_per_horizon: 500
+    holdout_weeks: 8
+    holdout_gap_weeks: 4
+    update_min_new_weeks: 4
+    correction_clip: 1.0
+    blend_weights: [0.0, 0.25, 0.5, 0.75, 1.0]
+    gate_min_rel_wape_gain: 0.03
+    gate_max_horizon_regression: 0.02
+    auto_update: false
+    max_trees: 300
+    trees_per_update: 50
+    full_refit_every: 5
+  flags:
+    poor_product_wape: 0.40
+    persistent_bias: 0.25
+    outlier_error_mult: 3.0
+    drift_alert_ratio: 1.5
+    low_coverage: 0.70

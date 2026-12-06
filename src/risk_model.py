@@ -282,30 +282,33 @@ def train_and_eval_seed(
     X_va_fit = X_va.loc[val_valid_mask]
     y_va_fit = val_df.loc[val_valid_mask, "risk_label"].map(cls_to_idx).to_numpy(dtype=int)
 
-    clf = XGBClassifier(
-        n_estimators=400,
-        max_depth=4,
-        learning_rate=0.05,
-        min_child_weight=5,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        reg_alpha=1.0,
-        reg_lambda=5.0,
-        objective="multi:softprob",
-        num_class=len(present_classes),
-        eval_metric="mlogloss",
-        early_stopping_rounds=30 if not X_va_fit.empty else None,
-        enable_categorical=True,
-        random_state=seed,
-        n_jobs=4,
-    )
-    fit_kwargs: dict[str, Any] = {"sample_weight": sample_weights, "verbose": False}
-    if not X_va_fit.empty:
-        fit_kwargs["eval_set"] = [(X_va_fit, y_va_fit)]
-    clf.fit(X_tr, y_tr, **fit_kwargs)
+    if len(present_classes) == 1:
+        y_pred_xgb = pd.Series(present_classes[0], index=test_df.index)
+    else:
+        clf = XGBClassifier(
+            n_estimators=400,
+            max_depth=4,
+            learning_rate=0.05,
+            min_child_weight=5,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_alpha=1.0,
+            reg_lambda=5.0,
+            objective="multi:softprob",
+            num_class=len(present_classes),
+            eval_metric="mlogloss",
+            early_stopping_rounds=30 if not X_va_fit.empty else None,
+            enable_categorical=True,
+            random_state=seed,
+            n_jobs=4,
+        )
+        fit_kwargs: dict[str, Any] = {"sample_weight": sample_weights, "verbose": False}
+        if not X_va_fit.empty:
+            fit_kwargs["eval_set"] = [(X_va_fit, y_va_fit)]
+        clf.fit(X_tr, y_tr, **fit_kwargs)
 
-    y_pred_idx = clf.predict(X_te)
-    y_pred_xgb = pd.Series([idx_to_cls[int(i)] for i in y_pred_idx], index=test_df.index)
+        y_pred_idx = clf.predict_proba(X_te).argmax(axis=1)
+        y_pred_xgb = pd.Series([idx_to_cls[int(i)] for i in y_pred_idx], index=test_df.index)
     y_true_test = test_df["risk_label"]
 
     y_pred_rule = rule_only_baseline(test_df, config)
@@ -392,6 +395,7 @@ def run_risk_experiment(config_path: str | None = None) -> pd.DataFrame:
 
     all_rows: list[dict[str, Any]] = []
     last_bundle: dict[str, Any] = {}
+    last_bundle_nosent: dict[str, Any] = {}
     all_y_true: list[pd.Series] = []
     all_y_pred: list[pd.Series] = []
 
@@ -404,10 +408,11 @@ def run_risk_experiment(config_path: str | None = None) -> pd.DataFrame:
         all_y_true.append(y_true)
         all_y_pred.append(y_pred)
 
-        # Also run classifier without sentiment for Phase 6/7 ablation
-        _, rows_nosent, _, _ = train_and_eval_seed(
+        # Also run classifier without sentiment for Phase 6/7 ablation & Phase 8b routing
+        bundle_nosent, rows_nosent, _, _ = train_and_eval_seed(
             df_fcst, config, seed=seed, splits=splits, include_sentiment=False
         )
+        last_bundle_nosent = bundle_nosent
         all_rows.extend([r for r in rows_nosent if r["model"] == "xgb_classifier_no_sentiment"])
 
     results_df = pd.DataFrame(all_rows)
@@ -427,7 +432,7 @@ def run_risk_experiment(config_path: str | None = None) -> pd.DataFrame:
     summary_df = pd.DataFrame(summary_rows)
     summary_df.to_csv(processed_dir / "risk_summary.csv", index=False)
 
-    # Save representative risk model & metadata
+    # Save representative risk models (with & without sentiment) & metadata
     models_dir = resolve_path(f"models/{mode}")
     models_dir.mkdir(parents=True, exist_ok=True)
     last_bundle["model"].save_model(models_dir / "xgb_risk_classifier.json")
@@ -438,6 +443,19 @@ def run_risk_experiment(config_path: str | None = None) -> pd.DataFrame:
                 "category_levels": last_bundle["category_levels"],
                 "idx_to_cls": last_bundle["idx_to_cls"],
                 "class_balance_last_seed_train": last_bundle["class_balance_train"],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    last_bundle_nosent["model"].save_model(models_dir / "xgb_risk_classifier_no_sent.json")
+    (models_dir / "risk_no_sent_meta.json").write_text(
+        json.dumps(
+            {
+                "feature_cols": last_bundle_nosent["feature_cols"],
+                "category_levels": last_bundle_nosent["category_levels"],
+                "idx_to_cls": last_bundle_nosent["idx_to_cls"],
+                "class_balance_last_seed_train": last_bundle_nosent["class_balance_train"],
             },
             indent=2,
         ),

@@ -154,8 +154,13 @@ def _prepare_X(
     """Build feature matrix with consistent categorical dtype for 'category'."""
     X = df[feature_cols].copy()
     if "category" in df.columns:
-        cats = category_levels or sorted(df["category"].astype(str).unique().tolist())
-        X["category"] = pd.Categorical(df["category"].astype(str), categories=cats)
+        cats = category_levels or sorted(
+            set(df["category"].astype(str).unique().tolist()) | {"unknown"}
+        )
+        if "unknown" not in cats:
+            cats = cats + ["unknown"]
+        cat_vals = df["category"].astype(str).where(df["category"].astype(str).isin(cats), "unknown")
+        X["category"] = pd.Categorical(cat_vals, categories=cats)
         return X, cats
     return X, []
 
@@ -479,17 +484,29 @@ def run_forecast_training(config_path: str | None = None) -> pd.DataFrame:
     splits = make_time_splits(features_df["week"], gap_weeks=gap_weeks)
 
     # Train without sentiment & with sentiment (ablation)
-    _, scores_no_sent = train_per_horizon_xgb(
+    models_no_sent, scores_no_sent = train_per_horizon_xgb(
         features_df, splits, horizon_weeks=horizon_weeks, include_sentiment=False, gap_weeks=gap_weeks, seed=seed
     )
     models_with_sent, scores_with_sent = train_per_horizon_xgb(
         features_df, splits, horizon_weeks=horizon_weeks, include_sentiment=True, gap_weeks=gap_weeks, seed=seed
     )
 
-    # Save trained models (with sentiment)
+    # Compute training weekly-units percentiles for Phase 8b scale routing
+    tr_s, tr_e = splits["train"]
+    train_units = features_df.loc[
+        (features_df["week"] >= tr_s) & (features_df["week"] <= tr_e), "units_sold"
+    ].to_numpy(dtype=float)
+    scale_stats = {
+        "train_scale_p05": float(np.percentile(train_units, 5)),
+        "train_scale_p50": float(np.percentile(train_units, 50)),
+        "train_scale_p95": float(np.percentile(train_units, 95)),
+    }
+
+    # Save trained models (with sentiment and without sentiment)
     models_dir = resolve_path(f"models/{mode}")
     models_dir.mkdir(parents=True, exist_ok=True)
-    meta = {}
+    meta: dict[str, Any] = {}
+    meta_no_sent: dict[str, Any] = {}
     for h, bundle in models_with_sent.items():
         model_path = models_dir / f"xgb_forecast_h{h}.json"
         bundle["model"].save_model(model_path)
@@ -498,8 +515,22 @@ def run_forecast_training(config_path: str | None = None) -> pd.DataFrame:
             "params": bundle["params"],
             "feature_cols": bundle["feature_cols"],
             "category_levels": bundle["category_levels"],
+            **scale_stats,
+        }
+    for h, bundle in models_no_sent.items():
+        model_path = models_dir / f"xgb_forecast_no_sent_h{h}.json"
+        bundle["model"].save_model(model_path)
+        meta_no_sent[str(h)] = {
+            "use_log1p": bundle["use_log1p"],
+            "params": bundle["params"],
+            "feature_cols": bundle["feature_cols"],
+            "category_levels": bundle["category_levels"],
+            **scale_stats,
         }
     (models_dir / "forecast_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    (models_dir / "forecast_no_sent_meta.json").write_text(
+        json.dumps(meta_no_sent, indent=2), encoding="utf-8"
+    )
 
     # Combine with baselines if available
     baseline_path = processed_dir / "baseline_scores.csv"

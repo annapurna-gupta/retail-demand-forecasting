@@ -55,6 +55,61 @@ def flag_spikes_past_only(
     return is_spike.astype(int)
 
 
+def to_weekly(
+    sales_df: pd.DataFrame,
+    group_col: str = "product_id",
+    date_col: str = "date",
+    units_col: str = "units_sold",
+    price_col: str = "price",
+    max_complete_week: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Canonical weekly aggregation, incomplete-last-week trimming, and zero-filling."""
+    df = sales_df.copy()
+    df[date_col] = pd.to_datetime(df[date_col])
+    df = df.dropna(subset=[date_col])
+
+    if max_complete_week is None:
+        max_complete_week = _last_complete_week_start(df[date_col].max())
+    df["week"] = df[date_col].dt.to_period("W-SUN").dt.start_time
+    df = df[df["week"] <= max_complete_week]
+
+    if price_col not in df.columns:
+        df[price_col] = np.nan
+    df[price_col] = pd.to_numeric(df[price_col], errors="coerce")
+    df["_rev"] = df[units_col].astype(float) * df[price_col].fillna(0.0)
+
+    agg = (
+        df.groupby([group_col, "week"], as_index=False)
+        .agg(
+            units_sold=(units_col, "sum"),
+            revenue=("_rev", "sum"),
+            num_orders=(date_col, "count"),
+            avg_price=(price_col, "mean"),
+        )
+    )
+
+    grid_parts = []
+    for key, grp in agg.groupby(group_col):
+        first_week = grp["week"].min()
+        weeks = pd.date_range(first_week, max_complete_week, freq="W-MON")
+        grid_parts.append(pd.DataFrame({group_col: key, "week": weeks}))
+    if not grid_parts:
+        return pd.DataFrame(
+            columns=[group_col, "week", "units_sold", "revenue", "num_orders", "avg_price"]
+        )
+    grid = pd.concat(grid_parts, ignore_index=True)
+
+    weekly = grid.merge(agg, on=[group_col, "week"], how="left")
+    weekly["units_sold"] = weekly["units_sold"].fillna(0).astype(int)
+    weekly["revenue"] = weekly["revenue"].fillna(0.0).astype(float)
+    weekly["num_orders"] = weekly["num_orders"].fillna(0).astype(int)
+    weekly = weekly.sort_values([group_col, "week"]).reset_index(drop=True)
+    weekly["avg_price"] = (
+        weekly.groupby(group_col)["avg_price"].ffill().bfill().astype(float)
+    )
+    return weekly
+
+
 def build_weekly_sales(
     orders: pd.DataFrame,
     order_items: pd.DataFrame,
@@ -73,14 +128,6 @@ def build_weekly_sales(
     )
     delivered = delivered.dropna(subset=["order_purchase_timestamp"])
 
-    max_complete_week = _last_complete_week_start(
-        delivered["order_purchase_timestamp"].max()
-    )
-    delivered["week"] = (
-        delivered["order_purchase_timestamp"].dt.to_period("W-SUN").dt.start_time
-    )
-    delivered = delivered[delivered["week"] <= max_complete_week]
-
     selected_ids = set(selected_products[group_col].tolist())
     items = order_items[["order_id", "product_id", "price"]].copy()
     items["price"] = pd.to_numeric(items["price"], errors="coerce")
@@ -94,35 +141,25 @@ def build_weekly_sales(
         items["product_category_name"] = items["product_category_name"].fillna("unknown")
 
     items = items[items[group_col].isin(selected_ids)]
-    merged = items.merge(delivered[["order_id", "week"]], on="order_id", how="inner")
-
-    agg = (
-        merged.groupby([group_col, "week"], as_index=False)
-        .agg(
-            units_sold=("order_id", "count"),
-            revenue=("price", "sum"),
-            num_orders=("order_id", "nunique"),
-            avg_price=("price", "mean"),
-        )
+    merged = items.merge(
+        delivered[["order_id", "order_purchase_timestamp"]], on="order_id", how="inner"
     )
+    merged["units_sold"] = 1
+    merged = merged.rename(columns={"order_purchase_timestamp": "date"})
 
-    # Build complete weekly grid from each product's first sale week to max_complete_week
-    grid_parts = []
-    for key, grp in agg.groupby(group_col):
-        first_week = grp["week"].min()
-        weeks = pd.date_range(first_week, max_complete_week, freq="W-MON")
-        grid_parts.append(pd.DataFrame({group_col: key, "week": weeks}))
-    grid = pd.concat(grid_parts, ignore_index=True)
-
-    weekly = grid.merge(agg, on=[group_col, "week"], how="left")
-    weekly["units_sold"] = weekly["units_sold"].fillna(0).astype(int)
-    weekly["revenue"] = weekly["revenue"].fillna(0.0).astype(float)
-    weekly["num_orders"] = weekly["num_orders"].fillna(0).astype(int)
-
-    weekly = weekly.sort_values([group_col, "week"]).reset_index(drop=True)
-    weekly["avg_price"] = (
-        weekly.groupby(group_col)["avg_price"].ffill().bfill().astype(float)
+    weekly = to_weekly(merged, group_col=group_col, date_col="date", units_col="units_sold", price_col="price")
+    # Preserve exact num_orders (distinct order_id per product-week)
+    max_w = weekly["week"].max()
+    merged["week"] = merged["date"].dt.to_period("W-SUN").dt.start_time
+    merged = merged[merged["week"] <= max_w]
+    distinct_orders = (
+        merged.groupby([group_col, "week"], as_index=False)["order_id"]
+        .nunique()
+        .rename(columns={"order_id": "_n_ord"})
     )
+    weekly = weekly.merge(distinct_orders, on=[group_col, "week"], how="left")
+    weekly["num_orders"] = weekly["_n_ord"].fillna(0).astype(int)
+    weekly = weekly.drop(columns=["_n_ord"])
 
     # Attach category metadata
     if group_col == "product_id":
